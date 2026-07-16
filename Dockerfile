@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application files
 COPY app /app/app
 COPY img-apple-160 /app/img-apple-160
+COPY qdrant_storage /app/qdrant_storage
 
 EXPOSE 8000
 

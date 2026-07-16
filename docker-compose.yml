@@ -1,6 +1,23 @@
 version: '3.8'
 
 services:
+  qdrant-init:
+    build: .
+    container_name: qdrant-data-init
+    restart: "no"
+    entrypoint: >
+      sh -c "
+        if [ ! -f /qdrant/storage/raft_state.json ]; then
+          echo 'Copying pre-indexed Qdrant data...' &&
+          cp -r /app/qdrant_storage/. /qdrant/storage/ &&
+          echo 'Done.';
+        else
+          echo 'Qdrant storage already initialized, skipping.';
+        fi
+      "
+    volumes:
+      - qdrant_data:/qdrant/storage
+
   qdrant:
     image: qdrant/qdrant:latest
     container_name: qdrant-emoji-cloud
@@ -8,7 +25,10 @@ services:
     ports:
       - "6333:6333"
     volumes:
-      - ./qdrant_storage:/qdrant/storage
+      - qdrant_data:/qdrant/storage
+    depends_on:
+      qdrant-init:
+        condition: service_completed_successfully
 
   app:
     build: .
@@ -21,4 +41,8 @@ services:
       - QDRANT_PORT=6333
       - EMOJI_IMG_DIR=/app/img-apple-160
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_started
+
+volumes:
+  qdrant_data:
