@@ -150,6 +150,7 @@ def search_emojis(search_req: SearchQuery):
                 "vector_score": float(point.score),
                 "name": payload.get("name"),
                 "short_name": payload.get("short_name"),
+                "unified": payload.get("unified"),
                 "category": payload.get("category"),
                 "image_file": payload.get("image_file"),
                 "x_2d": payload.get("x_2d"),
@@ -164,6 +165,78 @@ def search_emojis(search_req: SearchQuery):
         results = results[:search_req.limit]
 
         return JSONResponse(content={"status": "success", "results": results})
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "message": f"Search failed: {str(e)}"}
+        )
+
+def unified_to_emoji(unified_str: str) -> str:
+    """Convert Unicode hex sequence (e.g. 1f468-200d-2764-fe0f-200d-1f468) to actual emoji character."""
+    if not unified_str:
+        return ""
+    try:
+        parts = unified_str.split('-')
+        return "".join(chr(int(part, 16)) for part in parts)
+    except Exception:
+        return ""
+
+@app.get("/api/search/unicode")
+def search_emojis_unicode(q: str, limit: int = 15):
+    """Simple API returning raw Unicode characters directly.
+    Example: GET /api/search/unicode?q=fire&limit=5
+    Returns: ["🔥", "🧯", "❤️‍🔥", "🎇", "🌶️"]
+    """
+    try:
+        # Generate text embedding using the same projection space as the indexed image embeddings
+        inputs = processor(text=[q], return_tensors="pt", padding="max_length", truncation=True)
+        with torch.no_grad():
+            text_out = model.get_text_features(**inputs)
+            if hasattr(text_out, "pooler_output"):
+                text_features = text_out.pooler_output
+            else:
+                text_features = text_out
+            text_features = F.normalize(text_features, dim=-1)
+            query_vector = text_features[0].cpu().numpy().tolist()
+
+        # Query Qdrant
+        query_response = qdrant_client.query_points(
+            collection_name=COLLECTION_NAME,
+            query=query_vector,
+            limit=200,
+            with_payload=True
+        )
+
+        query_words = [w.lower() for w in q.strip().split() if len(w) > 1]
+
+        results = []
+        for point in query_response.points:
+            payload = point.payload
+            name = payload.get("name", "").lower()
+            short_name = payload.get("short_name", "").lower()
+            category = payload.get("category", "").lower()
+            subcategory = payload.get("subcategory", "").lower()
+            unified = payload.get("unified")
+
+            # Keyword match boost
+            keyword_score = 0.0
+            for word in query_words:
+                if word in name or word in short_name or word in category or word in subcategory:
+                    if word in name or word in short_name:
+                        keyword_score += 0.3
+                    else:
+                        keyword_score += 0.1
+
+            final_score = float(point.score) + keyword_score
+            emoji_char = unified_to_emoji(unified)
+            if emoji_char:
+                results.append((final_score, emoji_char))
+
+        # Re-sort and return just the Unicode string representations
+        results.sort(key=lambda x: x[0], reverse=True)
+        unicode_emojis = [item[1] for item in results[:limit]]
+
+        return unicode_emojis
     except Exception as e:
         return JSONResponse(
             status_code=500,
