@@ -5,7 +5,8 @@ from fastapi.templating import Jinja2Templates
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import torch
-from transformers import AutoModel, AutoProcessor
+import torch.nn.functional as F
+from transformers import AutoProcessor, SiglipModel
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qdrant_models
 
@@ -41,11 +42,15 @@ def startup_event():
     global model, processor, qdrant_client
     print("[API] Loading SigLIP 2 model and processor...")
     processor = AutoProcessor.from_pretrained(MODEL_NAME)
-    model = AutoModel.from_pretrained(MODEL_NAME)
+    # Load full SiglipModel so get_text_features() uses the same
+    # joint-space projection head as get_image_features() used during indexing
+    model = SiglipModel.from_pretrained(MODEL_NAME)
     model.eval()
 
     print("[API] Connecting to Qdrant...")
     qdrant_client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+
+
 
 @app.get("/")
 def read_root(request: Request):
@@ -92,15 +97,19 @@ def get_all_emojis():
 def search_emojis(search_req: SearchQuery):
     """Text-to-Image vector semantic search using SigLIP 2"""
     try:
-        # Generate text embedding
-        inputs = processor(text=[search_req.query], return_tensors="pt", padding=True)
+        # Generate text embedding using the same projection space as the indexed image embeddings
+        inputs = processor(text=[search_req.query], return_tensors="pt", padding="max_length", truncation=True)
         with torch.no_grad():
-            text_features = model.get_text_features(**inputs)
-            if hasattr(text_features, "pooler_output"):
-                text_features = text_features.pooler_output
-            # L2 normalize
-            text_features = text_features / text_features.norm(dim=-1, keepdim=True)
+            text_out = model.get_text_features(**inputs)
+            # SiglipModel.get_text_features returns a pooled tensor directly on newer transformers
+            # but may return BaseModelOutputWithPooling on some versions — handle both
+            if hasattr(text_out, "pooler_output"):
+                text_features = text_out.pooler_output
+            else:
+                text_features = text_out  # already a tensor
+            text_features = F.normalize(text_features, dim=-1)
             query_vector = text_features[0].cpu().numpy().tolist()
+
 
         # Query Qdrant with a larger limit to perform hybrid ranking
         query_response = qdrant_client.query_points(
@@ -109,6 +118,8 @@ def search_emojis(search_req: SearchQuery):
             limit=2000,
             with_payload=True
         )
+
+
 
         query_words = [w.lower() for w in search_req.query.strip().split() if len(w) > 1]
 
