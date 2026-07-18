@@ -41,6 +41,28 @@ Once running, the application will be accessible at:
 
 ---
 
+## Simple Text Search API (No UMAP)
+
+If you or a collaborator want to retrieve search results as a simple list of Unicode emojis (without loading the UMAP page or handling image assets), you can query the `/api/search/unicode` GET endpoint.
+
+### Example Request
+```bash
+curl "http://<server-ip>:8015/api/search/unicode?q=flying+saucer&limit=3"
+```
+
+### Example Response
+```json
+[
+  "🛸",
+  "🥏",
+  "🕳️"
+]
+```
+
+This endpoint is completely self-contained, does not require an LLM, and utilizes the pre-embedded SigLIP 2 vector database on CPU for semantic lookup.
+
+---
+
 ## Repository Structure
 
 ```text
